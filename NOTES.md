@@ -1,17 +1,17 @@
 ## Wall clock / date (2026-12-04 19:40)
 
-- The A71 PM6150 RTC () is **read-only** ()
+- The A71 PM6150 RTC (`0x6048`) is **read-only** (`qcom,qpnp-rtc-write = 0`)
   and only counts from a fixed 2018-01-01 base; TWRP shows
-  , so it cannot supply absolute time.
-   returns EINVAL.
-- XNU had no RTC path:  returned 0, so
+  `since_epoch = uptime + 7312`, so it cannot supply absolute time.
+  `hwclock -w` returns EINVAL.
+- XNU had no RTC path: `IOPlatformExpert::getGMTTimeOfDay()` returned 0, so
   iOS booted at 1969-12-31.
-- Patch **0086** overrides / in
-   and reads boot-arg  (>= 1e9).
+- Patch **0086** overrides `getGMTTimeOfDay()`/`setGMTTimeOfDay()` in
+  `SweetPlatformExpert` and reads boot-arg `sweetepoch=<unix>` (>= 1e9).
   The epoch is restamped in the boot image at pack time with
-  , so future time updates need no kernel rebuild.
-- Next after CI: build the payload with  and flash
-   only; verify the date and the  line.
+  `tools/mkpayload.py`, so future time updates need no kernel rebuild.
+- Next after CI: build the payload with `sweetepoch=<now>` and flash
+  `boot` only; verify the date and the `SWEET: wall clock epoch` line.
 
 ## A71 touch status (2026-10-23) - CONFIRMED WORKING!
 - Touchscreen input on Samsung Galaxy A71 4G (SM-A715F) running Apple iOS 16.7.16 is CONFIRMED FULLY WORKING by the device owner!
