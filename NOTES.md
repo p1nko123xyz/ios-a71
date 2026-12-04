@@ -24,9 +24,18 @@
   `47400259640` and `47404166015` never started: GitHub cancelled them after
   15 min with "not acquired by Runner of type hosted". Switched to
   **`macos-15-intel`** (`d851825`); the Intel pool acquired a runner in
-  seconds. Current build **`47405470785`**, started 19:10 UTC.
-- Next after CI: build `shim/out/shim-boot-a71-clock.img` with the 0086 kernel,
-  flash `boot` only, and verify the date and the `SWEET: wall clock epoch` line.
+  seconds.
+- **Build `47405470785` succeeded** (19:10-19:25 UTC, 15m23s) with 0086+0087.
+  Artifact kernel: 17,254,704 bytes, contains `sweetepoch` and
+  `SWEET: wall clock epoch`.
+- **`shim/out/shim-boot-a71-clock.img` built** with epoch 1796415971
+  (2026-12-04 20:26 CET): 17,223,680 bytes, md5
+  `3fb3919f4e62ad587661c9c354bc60d9`, payload md5
+  `b757b32db69e4f7c0075dde66832e600`. Unpack+repack reproduces the image
+  byte-for-byte. **Not yet flashed** - phone stayed in iOS, adb offline.
+- Next: flash `boot` only with `flash-boot.cmd` from TWRP, then verify the date
+  and the `SWEET: wall clock epoch` line. The epoch is fixed at pack time;
+  rebuild with `--epoch` for a fresh time if flashing much later.
 
 ## A71 touch status (2026-10-23) - CONFIRMED WORKING!
 - Touchscreen input on Samsung Galaxy A71 4G (SM-A715F) running Apple iOS 16.7.16 is CONFIRMED FULLY WORKING by the device owner!
