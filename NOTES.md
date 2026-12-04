@@ -15,6 +15,12 @@
   With the previous kernel, no epoch and defaults it reproduces
   `shim-boot-a71-batt.img` byte-for-byte (md5 `0e85242a24f6aabf55f8c3d12e44c04c`),
   so a clock image differs only by the kernel and the epoch.
+- **CI runner changed to macos-15 (macos-14 retired).** That image only ships
+  Xcode 16.x, whose `iig` emits `IORPC.kernelContent`; xnu-8796 lacks the
+  member. Patch **0087** backports it (additive, `#ifdef KERNEL`, in both
+  `iokit/IOKit/IORPC.h` and `iokit/DriverKit/IORPC.h`), matching later XNU.
+  The first macos-15 run (`47400259640`) never started: GitHub cancelled it
+  after 15 min with "not acquired by Runner of type hosted".
 - Next after CI: build `shim/out/shim-boot-a71-clock.img` with the 0086 kernel,
   flash `boot` only, and verify the date and the `SWEET: wall clock epoch` line.
 
