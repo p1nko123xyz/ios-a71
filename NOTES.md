@@ -1,3 +1,26 @@
+## Date & Time pane freeze (2026-12-04 20:35)
+
+- Clock is fixed and user-confirmed (2026 date/time). Remaining: Settings >
+  General > Date & Time freezes, like About did on first load.
+- About freeze stack (symbolized from `build/sweetlog-about.txt`):
+  `-[PSGAboutDataSource _macAddress]` -> `SCNetworkInterfaceCopyAllWithPreferences`
+  -> `__dispatch_once_wait`/`___ulock_wait` in SystemConfiguration; a one-time
+  init that stalls ~3 min then caches.
+- `PSGDateTimeController` (GeneralSettingsUI) uses `TZUpdate`
+  (`libtzupdate.dylib`), `CoreTime` (`TMIsAutomaticTimeZoneEnabled`,
+  `TMSetAutomaticTimeEnabled`), `CFTimeZoneCopySystem`, `PSTimeZoneController`,
+  `PSCityForTimeZone`. The `SCNetworkInterface*` imports in the same binary are
+  About's `_macAddress`, not the Date & Time pane.
+- Root image tzdata is incomplete: `/var/db/timezone/zoneinfo` does not exist;
+  `/usr/share/zoneinfo` symlinks to it (dangling); the seed
+  `/usr/share/zoneinfo.default` has the full 600-file DB; `localtime` points to
+  `.../zoneinfo/US/Pacific`. `timed`/`tzd` jobs and binaries exist.
+- Hypothesis: first-use XPC/timezone-data stall (`TZUpdate`/`timed`/`tzd`) or a
+  slow one-time timeout like About. Test: leave the pane open up to 5 min.
+  Otherwise dump the log ring from TWRP and check `exec timed`/`CRASH timed`/
+  `SMP Preferences`; a fix may require populating `zoneinfo` in the root image
+  (userdata flash).
+
 ## Wall clock / date (2026-12-04 19:40)
 
 - The A71 PM6150 RTC (`0x6048`) is **read-only** (`qcom,qpnp-rtc-write = 0`)
