@@ -1,0 +1,65 @@
+diff --git a/iokit/Kernel/arm/SweetPlatformExpert.cpp b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+--- a/iokit/Kernel/arm/SweetPlatformExpert.cpp
++++ b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+@@ -9,6 +9,7 @@
+ #include <IOKit/IOPlatformExpert.h>
+ #include <IOKit/IODeviceTreeSupport.h>
+ #include <IOKit/IOLib.h>
++#include <pexpert/pexpert.h>
+ 
+ class SweetPlatformExpert : public IODTPlatformExpert {
+ 	OSDeclareDefaultStructors(SweetPlatformExpert);
+@@ -18,6 +19,11 @@
+ 	void processTopLevel(IORegistryEntry *root) APPLE_KEXT_OVERRIDE;
+ 	const char *deleteList(void) APPLE_KEXT_OVERRIDE;
+ 	const char *excludeList(void) APPLE_KEXT_OVERRIDE;
++	long getGMTTimeOfDay(void) APPLE_KEXT_OVERRIDE;
++	void setGMTTimeOfDay(long secs) APPLE_KEXT_OVERRIDE;
++
++private:
++	long fBootEpoch;
+ };
+ 
+ OSDefineMetaClassAndStructors(SweetPlatformExpert, IODTPlatformExpert);
+@@ -29,11 +35,41 @@
+ 	if (!IODTPlatformExpert::start(provider)) {
+ 		return false;
+ 	}
++
++	/*
++	 * The A71 PM6150 RTC is read-only and only counts from a fixed 2018
++	 * base, so it cannot supply wall-clock time. Take the epoch from the
++	 * boot arguments instead; it can be restamped with tools/mkpayload.py
++	 * without rebuilding the kernel. Unix time fits in 32 bits until 2106.
++	 */
++	fBootEpoch = 0;
++	unsigned epoch = 0;
++	if (PE_parse_boot_argn("sweetepoch", &epoch, sizeof(epoch)) &&
++	    epoch >= 1000000000u) {
++		fBootEpoch = (long)epoch;
++		IOLog("SWEET: wall clock epoch %u from sweetepoch\n", epoch);
++	} else {
++		IOLog("SWEET: no sweetepoch boot arg, wall clock starts at 0\n");
++	}
++
+ 	registerService();
+ 	IOLog("SWEET: platform expert registered\n");
+ 	return true;
+ }
+ 
++long
++SweetPlatformExpert::getGMTTimeOfDay(void)
++{
++	return fBootEpoch;
++}
++
++void
++SweetPlatformExpert::setGMTTimeOfDay(long secs)
++{
++	/* Keep later settimeofday()/NTP corrections for this boot. */
++	fBootEpoch = secs;
++}
++
+ const char *
+ SweetPlatformExpert::deleteList(void)
+ {

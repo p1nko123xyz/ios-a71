@@ -1,3 +1,18 @@
+## Wall clock / date (2026-12-04 19:40)
+
+- The A71 PM6150 RTC () is **read-only** ()
+  and only counts from a fixed 2018-01-01 base; TWRP shows
+  , so it cannot supply absolute time.
+   returns EINVAL.
+- XNU had no RTC path:  returned 0, so
+  iOS booted at 1969-12-31.
+- Patch **0086** overrides / in
+   and reads boot-arg  (>= 1e9).
+  The epoch is restamped in the boot image at pack time with
+  , so future time updates need no kernel rebuild.
+- Next after CI: build the payload with  and flash
+   only; verify the date and the  line.
+
 ## A71 touch status (2026-10-23) - CONFIRMED WORKING!
 - Touchscreen input on Samsung Galaxy A71 4G (SM-A715F) running Apple iOS 16.7.16 is CONFIRMED FULLY WORKING by the device owner!
 - Transport: Software I2C bit-banging on GPIO 6 (SDA) and GPIO 7 (SCL) via 'sweettouchbitbang=1' successfully bypasses the hardware-locked QUPv3 SE7 FIFO (GENI FIFO_IF_DISABLE_RO=1).
