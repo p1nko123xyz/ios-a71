@@ -20,9 +20,11 @@
   member. Patch **0087** backports it (additive, `#ifdef KERNEL`, in both
   `iokit/IOKit/IORPC.h` and `iokit/DriverKit/IORPC.h`) and fills it in the two
   `IOUserServer` paths that build an IORPC from a user message, matching later
-  XNU (same backport as ios-sapphire 0141). The first macos-15 run
-  (`47400259640`) never started: GitHub cancelled it after 15 min with
-  "not acquired by Runner of type hosted".
+  XNU (same backport as ios-sapphire 0141). The macos-15 arm64 runs
+  `47400259640` and `47404166015` never started: GitHub cancelled them after
+  15 min with "not acquired by Runner of type hosted". Switched to
+  **`macos-15-intel`** (`d851825`); the Intel pool acquired a runner in
+  seconds. Current build **`47405470785`**, started 19:10 UTC.
 - Next after CI: build `shim/out/shim-boot-a71-clock.img` with the 0086 kernel,
   flash `boot` only, and verify the date and the `SWEET: wall clock epoch` line.
 
