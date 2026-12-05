@@ -1,3 +1,30 @@
+## Wall clock persistence (2026-12-05)
+
+- Patch **0088** (`xnu/patches/0088-sweet-clock-persistence.patch`) makes the
+  clock survive reboots. `sweetepoch` is now only the seed for the first boot
+  after flashing (and the fallback when no record exists).
+- Record: one 4 KiB block immediately before the console log header, near the
+  end of `userdata` (outside the 16 GiB HFS image). Layout:
+  `"SWEETCLK" | u32 version 1 | u32 epoch | u32 checksum | u32 pad`.
+- `SweetPlatformExpert` now keeps `sweet_epoch` + `clock_get_uptime()` base, so
+  `getGMTTimeOfDay()` advances during the boot. `setGMTTimeOfDay()` (from
+  `settimeofday()`/NTP) updates it and writes the record immediately.
+- `sweet_ufs_init()` calls `sweet_clock_restore()` after the partition bounds
+  are known (the first `getGMTTimeOfDay()` in `bsd_init` happens before
+  `vfs_mountroot()`, so persistence cannot be applied that early). A valid
+  record is applied with `clock_set_calendar_microtime()`; the console prints
+  `SWEET: wall clock restored <epoch> from UFS`.
+- The log thread rewrites the record about once a minute, so a clean reboot
+  resumes at most ~60 s behind the last wall time. Off-time is not known (the
+  PM6150 RTC cannot supply absolute time); the first boot after flashing still
+  uses the baked `sweetepoch`. Periodic writes are only one 4 KiB block per
+  minute.
+- Device timezone is still `US/Pacific` (shown 12:30 for 20:29 UTC); changing
+  it is blocked by the Date & Time freeze / missing `/var/db/timezone/zoneinfo`.
+- Pending: CI build of 0088, then build a fresh boot image with
+  `tools/build-boot.py --epoch <UTC now>`, flash `boot`, and reboot twice to
+  confirm `SWEET: wall clock restored ... from UFS`.
+
 ## Date & Time pane freeze (2026-12-04 20:35)
 
 - Clock is fixed and user-confirmed (2026 date/time). Remaining: Settings >
