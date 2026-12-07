@@ -1,0 +1,356 @@
+diff --git a/bsd/dev/sweet_keys.c b/bsd/dev/sweet_keys.c
+index a148608..3471f98 100644
+--- a/bsd/dev/sweet_keys.c
++++ b/bsd/dev/sweet_keys.c
+@@ -15,6 +15,7 @@
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ extern void sweet_hid_key(int key, int down);
++extern volatile int sweet_fb_dump_request;
+ void sweet_keys_init(void);
+ 
+ #define KEYS_CORE_PA     0x0c440000u
+@@ -116,6 +117,10 @@ keys_thread(void *arg, wait_result_t result)
+ 				printf("SWEET KEYS: key=%d down=%d pon=%#x gpio4:c110=%#x\n",
+ 				    k, state[k], pon, gpio);
+ 				sweet_hid_key(k, state[k]);
++				if (k == 2 && state[k]) {
++					sweet_fb_dump_request = 1;
++					printf("SWEET FB: dump requested\n");
++				}
+ 			}
+ 		}
+ 		keys_wait();
+diff --git a/bsd/dev/sweet_spmi.c b/bsd/dev/sweet_spmi.c
+index 1981490..3f843e3 100644
+--- a/bsd/dev/sweet_spmi.c
++++ b/bsd/dev/sweet_spmi.c
+@@ -90,7 +90,7 @@ sweet_spmi_read(unsigned sid, unsigned addr, uint8_t *out)
+ 	unsigned peripheral = addr >> 8;
+ 	if (!sp_ready || !out || sid != 0 || addr > 0xffffu ||
+ 	    (peripheral != 0x10 && peripheral != 0x11 && peripheral != 0x12 &&
+-	    peripheral != 0x13 && peripheral != 0x48)) {
++	    peripheral != 0x13 && peripheral != 0x48 && peripheral != 0x60)) {
+ 		return -1;
+ 	}
+ 	IOLockLock(sp_lock);
+@@ -123,4 +123,48 @@ sweet_spmi_read(unsigned sid, unsigned addr, uint8_t *out)
+ 	IOLockUnlock(sp_lock);
+ 	return -1;
+ }
++
++/*
++ * PM6150 RTC counter. The PMIC RTC has no usable absolute base (Linux reports
++ * 1970 + power-on seconds), but the counter is battery-backed and keeps
++ * counting while the AP is powered off. The seconds value is little-endian at
++ * SPMI 0x6048 (the pm8941 register layout used by qcom,qpnp-rtc).
++ */
++int
++sweet_spmi_rtc_read(uint32_t *secs)
++{
++	uint8_t b[4];
++	uint32_t v;
++	int i;
++
++	if (secs == NULL || sweet_spmi_init() != 0) {
++		return -1;
++	}
++	for (i = 0; i < 4; i++) {
++		if (sweet_spmi_read(0, 0x6048u + (unsigned)i, &b[i]) != 0) {
++			return -1;
++		}
++	}
++	v = (uint32_t)b[0] | ((uint32_t)b[1] << 8) |
++	    ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
++	/*
++	 * The RTC can carry while the four bytes are read. Re-read the LSB and
++	 * repeat if it moved backwards, as the Linux pm8xxx driver does.
++	 */
++	if (sweet_spmi_read(0, 0x6048u, &b[0]) != 0) {
++		return -1;
++	}
++	if (b[0] < (uint8_t)(v & 0xffu)) {
++		for (i = 0; i < 4; i++) {
++			if (sweet_spmi_read(0, 0x6048u + (unsigned)i, &b[i]) != 0) {
++				return -1;
++			}
++		}
++		v = (uint32_t)b[0] | ((uint32_t)b[1] << 8) |
++		    ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
++	}
++	*secs = v;
++	return 0;
++}
++
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+diff --git a/bsd/dev/sweet_spmi.h b/bsd/dev/sweet_spmi.h
+index 45565d1..2513b13 100644
+--- a/bsd/dev/sweet_spmi.h
++++ b/bsd/dev/sweet_spmi.h
+@@ -8,6 +8,7 @@ extern "C" {
+ int sweet_spmi_init(void);
+ /* Thread context only; 0 success, -1 failure; *out unchanged on failure. */
+ int sweet_spmi_read(unsigned sid, unsigned addr, uint8_t *out);
++int sweet_spmi_rtc_read(uint32_t *secs);
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+index d33447d..1b8f9ae 100644
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -39,6 +39,7 @@
+ #include <pexpert/device_tree.h>
+ #include <libkern/libkern.h>
+ #include <machine/atomic.h>
++#include "sweet_spmi.h"
+ 
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+ /* osfmk/arm/machine_routines.h, not exported to the BSD layer */
+@@ -52,6 +53,7 @@ static void sweet_log_start(void);
+ static void sweet_clock_restore(void);
+ extern uint32_t sweet_wall_time_now(void);
+ extern void sweet_wall_time_set(uint32_t epoch);
++extern int sweet_fb_snapshot_565(uint16_t *dst, uint32_t dstw, uint32_t dsth);
+ extern void sweet_sample_start(void);
+ extern void sweet_keys_init(void);
+ extern void sweet_touch_init(void);
+@@ -750,8 +752,11 @@ struct sweet_clock_record {
+ 	uint32_t epoch;
+ 	uint32_t sum;
+ 	uint32_t pad;
++	uint32_t rtc;
++	uint32_t rtc_sum;
+ };
+ #define SWEET_CLOCK_SUM(e) ((e) ^ 0xA5A5A5A5u)
++#define SWEET_CLOCK_RTC_SUM(r) ((r) ^ 0x5A5A5A5Au)
+ 
+ static bool sweet_clock_restoring;
+ 
+@@ -765,15 +770,22 @@ static void
+ sweet_clock_write_locked(uint32_t epoch)
+ {
+ 	struct sweet_clock_record *r = (void *)(su.dma + DMA_BOUNCE);
++	uint32_t rtc;
++	bool have_rtc;
+ 
+ 	if (epoch < 1000000000u) {
+ 		return;
+ 	}
++	have_rtc = (sweet_spmi_rtc_read(&rtc) == 0);
+ 	bzero(r, UFS_BLOCK);
+ 	memcpy(r->magic, SWEET_CLOCK_MAGIC, 8);
+-	r->version = 1;
++	r->version = have_rtc ? 2 : 1;
+ 	r->epoch = epoch;
+ 	r->sum = SWEET_CLOCK_SUM(epoch);
++	if (have_rtc) {
++		r->rtc = rtc;
++		r->rtc_sum = SWEET_CLOCK_RTC_SUM(rtc);
++	}
+ 	if (ufs_write_blocks(sweet_clock_lba(), 1) == 0) {
+ 		(void)ufs_sync_cache();
+ 	}
+@@ -796,21 +808,123 @@ static void
+ sweet_clock_restore(void)
+ {
+ 	struct sweet_clock_record *r = (void *)(su.dma + DMA_BOUNCE);
+-	uint32_t epoch;
++	uint32_t epoch, rtc_now = 0, delta = 0;
+ 
+ 	if (ufs_read_blocks(sweet_clock_lba(), 1) != 0) {
+ 		return;
+ 	}
+-	if (memcmp(r->magic, SWEET_CLOCK_MAGIC, 8) != 0 || r->version != 1 ||
++	if (memcmp(r->magic, SWEET_CLOCK_MAGIC, 8) != 0 ||
++	    (r->version != 1 && r->version != 2) ||
+ 	    r->sum != SWEET_CLOCK_SUM(r->epoch) || r->epoch < 1000000000u) {
+ 		return;
+ 	}
+ 	epoch = r->epoch;
+-	printf("SWEET: wall clock restored %u from UFS\n", epoch);
++	if (r->version >= 2 && r->rtc_sum == SWEET_CLOCK_RTC_SUM(r->rtc) &&
++	    sweet_spmi_rtc_read(&rtc_now) == 0) {
++		if (rtc_now >= r->rtc) {
++			delta = rtc_now - r->rtc;
++			/*
++			 * The PMIC counter is battery-backed across AP power
++			 * cycles. A jump over five years means the record came
++			 * from a different PMIC power cycle; ignore it rather
++			 * than jump the calendar into the future.
++			 */
++			if (delta > 5u * 366u * 24u * 3600u) {
++				printf("SWEET: RTC delta %u too large, ignoring\n", delta);
++				delta = 0;
++			}
++		} else {
++			printf("SWEET: RTC went backwards %u -> %u, ignoring\n",
++			    r->rtc, rtc_now);
++		}
++	}
++	if (epoch + delta < epoch) {
++		delta = 0;
++	}
++	epoch += delta;
++	printf("SWEET: wall clock restored %u from UFS (rtc %u, delta %u)\n",
++	    epoch, rtc_now, delta);
+ 	sweet_wall_time_set(epoch);
+ 	sweet_clock_restoring = true;
+ 	clock_set_calendar_microtime(epoch, 0);
+ 	sweet_clock_restoring = false;
++	/*
++	 * Refresh immediately: a power-off before the first one-minute tick
++	 * still leaves an RTC baseline for the next boot.
++	 */
++	sweet_clock_write_locked(epoch);
++}
++
++/*
++ * Screen dump for UI measurements: Volume Down asks the log thread to store
++ * the composed panel as 540x1200 RGB565, 4 MiB before the clock record.
++ * Nothing in userland is involved and no screenshot service is needed.
++ */
++#define SWEET_FB_DUMP_W 540u
++#define SWEET_FB_DUMP_H 1200u
++#define SWEET_FB_DUMP_MAGIC "SWEETFB1"
++struct sweet_fb_dump_header {
++	char     magic[8];
++	uint32_t version;
++	uint32_t width, height;
++	uint32_t format;                /* 1 = RGB565 */
++	uint32_t src_width, src_height;
++	uint32_t blocks;
++	uint64_t total;
++};
++static uint16_t sweet_fb_dump_pixels[SWEET_FB_DUMP_W * SWEET_FB_DUMP_H];
++volatile int sweet_fb_dump_request;
++
++static uint64_t
++sweet_fb_dump_lba(void)
++{
++	return sweet_clock_lba() - 1024;
++}
++
++static void
++sweet_fb_dump_now(void)
++{
++	struct sweet_fb_dump_header h;
++	void *bounce = (void *)(su.dma + DMA_BOUNCE);
++	uint32_t bytes = SWEET_FB_DUMP_W * SWEET_FB_DUMP_H * 2u;
++	uint32_t off;
++	int error;
++
++	if (!su.ready || !su.writable) {
++		return;
++	}
++	if (sweet_fb_snapshot_565(sweet_fb_dump_pixels, SWEET_FB_DUMP_W,
++	    SWEET_FB_DUMP_H) != 0) {
++		printf("SWEET FB: snapshot unavailable\n");
++		return;
++	}
++	bzero(&h, sizeof(h));
++	memcpy(h.magic, SWEET_FB_DUMP_MAGIC, 8);
++	h.version = 1;
++	h.width = SWEET_FB_DUMP_W;
++	h.height = SWEET_FB_DUMP_H;
++	h.format = 1;
++	h.src_width = 1080;
++	h.src_height = 2400;
++	h.blocks = 1 + (bytes + UFS_BLOCK - 1) / UFS_BLOCK;
++	h.total = bytes;
++	bzero(bounce, UFS_BLOCK);
++	memcpy(bounce, &h, sizeof(h));
++	lck_mtx_lock(&sweet_ufs_lock);
++	error = ufs_write_blocks(sweet_fb_dump_lba(), 1);
++	for (off = 0; !error && off < bytes; off += BOUNCE_SIZE) {
++		uint32_t n = MIN((uint32_t)BOUNCE_SIZE, bytes - off);
++		memcpy(bounce, (uint8_t *)sweet_fb_dump_pixels + off, n);
++		error = ufs_write_blocks(sweet_fb_dump_lba() + 1 + off / UFS_BLOCK,
++		    (n + UFS_BLOCK - 1) / UFS_BLOCK);
++	}
++	if (!error) {
++		error = ufs_sync_cache();
++	}
++	lck_mtx_unlock(&sweet_ufs_lock);
++	printf("SWEET FB: snapshot %ux%u %s (%d), LBA 0x%llx\n",
++	    SWEET_FB_DUMP_W, SWEET_FB_DUMP_H, error ? "failed" : "stored",
++	    error, sweet_fb_dump_lba());
+ }
+ 
+ struct sweet_log_header {
+@@ -835,6 +949,10 @@ sweet_log_thread(__unused void *arg, __unused wait_result_t wr)
+ 	    SWEET_LOG_BLOCKS * UFS_BLOCK >> 10, base);
+ 	for (;;) {
+ 		(void)tsleep(&sweet_log_chan, PZERO, "sweetlog", hz * (int)sweet_log_secs);
++		if (sweet_fb_dump_request) {
++			sweet_fb_dump_request = 0;
++			sweet_fb_dump_now();
++		}
+ 		if (++clock_ticks >= clock_every) {
+ 			clock_ticks = 0;
+ 			lck_mtx_lock(&sweet_ufs_lock);
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index a62416c..630d891 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -34,6 +34,7 @@
+  * the GUI by default: boot-arg sweetfb_noconsole=1 stops drawing it from
+  * the first swap on (it still reaches the persistent log; panics draw).
+  */
++#include <stdint.h>
+ #include "SweetSurface.h"
+ 
+ extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */
+@@ -126,6 +127,8 @@ public:
+ 
+ OSDefineMetaClassAndStructors(AppleCLCD, IOMobileFramebuffer);
+ 
++static AppleCLCD *sweet_fb_primary;
++
+ class IOMobileFramebufferUserClient : public IOUserClient {
+ 	OSDeclareDefaultStructors(IOMobileFramebufferUserClient);
+ 
+@@ -200,6 +203,7 @@ AppleCLCD::start(IOService *provider)
+ 	setProperty(kIOUserClientClassKey, "IOMobileFramebufferUserClient");
+ 	setProperty("external", false);
+ 	setProperty("DisplayPipePlaneBaseAlignment", 64ULL, 32);
++	sweet_fb_primary = this;
+ 	registerService();
+ 	IOLog("SWEET FB: AppleCLCD %ux%u stride %u at 0x%llx, default surface %u, presented as %ux%u\n",
+ 	    fWidth, fHeight, fRowBytes, fPhys, fSurface->id, fLogicalW, fLogicalH);
+@@ -569,3 +573,35 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 	return ret;
+ }
+ #endif /* SWEET */
++
++/*
++ * Copy the composed panel into a packed RGB565 buffer for the UFS dump.
++ * Called from the BSD log thread; present() may be updating the panel, but a
++ * still keyboard frame makes tearing irrelevant.
++ */
++extern "C" int
++sweet_fb_snapshot_565(uint16_t *dst, uint32_t dstw, uint32_t dsth)
++{
++	AppleCLCD *fb = sweet_fb_primary;
++
++	if (fb == NULL || fb->fPixels == 0 || dst == NULL || dstw == 0 ||
++	    dsth == 0 || fb->fWidth == 0 || fb->fHeight == 0 ||
++	    fb->fRowBytes == 0 || fb->fPowerOff) {
++		return -1;
++	}
++	for (uint32_t y = 0; y < dsth; y++) {
++		uint32_t sy = (uint32_t)((uint64_t)y * fb->fHeight / dsth);
++		const uint8_t *row = (const uint8_t *)(fb->fPixels +
++		    (uint64_t)sy * fb->fRowBytes);
++		for (uint32_t x = 0; x < dstw; x++) {
++			uint32_t sx = (uint32_t)((uint64_t)x * fb->fWidth / dstw);
++			uint32_t p = *(const uint32_t *)(row + (uint64_t)sx * 4);
++			uint8_t b = (uint8_t)(p & 0xff);
++			uint8_t g = (uint8_t)((p >> 8) & 0xff);
++			uint8_t r = (uint8_t)((p >> 16) & 0xff);
++			dst[(uint64_t)y * dstw + x] = (uint16_t)
++			    (((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
++		}
++	}
++	return 0;
++}
