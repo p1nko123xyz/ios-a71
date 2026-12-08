@@ -1,0 +1,25 @@
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -834,8 +834,19 @@
+ 				delta = 0;
+ 			}
+ 		} else {
+-			printf("SWEET: RTC went backwards %u -> %u, ignoring\n",
+-			    r->rtc, rtc_now);
++			/*
++			 * The PMIC counter restarts at 0 on a forced power-off
++			 * (PMIC reset) and keeps running while the AP is down,
++			 * so the new counter value is the off-time. Bound it
++			 * to 30 days in case the record predates this power
++			 * cycle by more than the counter can represent.
++			 */
++			delta = rtc_now;
++			if (delta > 30u * 24u * 3600u) {
++				delta = 30u * 24u * 3600u;
++			}
++			printf("SWEET: RTC restarted %u -> %u, off time %u\n",
++			    r->rtc, rtc_now, delta);
+ 		}
+ 	}
+ 	if (epoch + delta < epoch) {
